@@ -15,7 +15,7 @@ from product_research.evidence import (
     isolate_evidence,
 )
 from product_research.fetcher import FetchFailed, SafeFetcher
-from product_research.matching import MatchingPolicy, select_candidates
+from product_research.matching import MatchingPolicy, RankedCandidate, select_candidates
 from product_research.models import CandidateListing, ProductQuery, ReasonCode, VisitDecision
 from product_research.persistence import AuditStore, RunStatus
 from product_research.reconciliation import (
@@ -67,6 +67,7 @@ class RunResult:
     run_id: str
     query: ProductQuery
     category_page_id: int | None
+    ranked_candidates: tuple[RankedCandidate, ...]
     discovered_count: int
     visit_count: int
     reject_count: int
@@ -169,6 +170,7 @@ class ProductResearchAgent:
                 run_id=run_id,
                 query=query,
                 category_page_id=None,
+                ranked_candidates=(),
                 discovered_count=0,
                 visit_count=0,
                 reject_count=0,
@@ -325,6 +327,7 @@ class ProductResearchAgent:
             run_id=run_id,
             query=query,
             category_page_id=category_page_id,
+            ranked_candidates=selection.ranked,
             discovered_count=len(discovered),
             visit_count=len(visits),
             reject_count=len(rejects),

@@ -6,10 +6,12 @@ from typing import Annotated
 import typer
 
 from product_research.adversarial import run_adversarial_demo
-from product_research.agent import ProductResearchAgent, RunResult
+from product_research.agent import ProductResearchAgent
 from product_research.fetcher import SafeFetcher
-from product_research.models import ProductField, ProductQuery
+from product_research.matching import MatchingPolicy
+from product_research.models import ProductQuery
 from product_research.persistence import AuditStore, RunStatus
+from product_research.presentation import TerminalRenderer, build_run_report
 from product_research.sources.laptops_direct import LaptopsDirectSource
 from product_research.sources.laptops_direct_detail import extract_product_fields
 from product_research.url_policy import URLPolicy
@@ -65,6 +67,13 @@ def run_research(
     )
     source = LaptopsDirectSource()
     policy = URLPolicy(source.host_rules)
+    matching_policy = MatchingPolicy()
+    renderer = TerminalRenderer()
+    renderer.render_header(
+        query,
+        source="Laptops Direct",
+        detail_budget=matching_policy.maximum_visits,
+    )
     with AuditStore(database) as store, SafeFetcher(policy) as fetcher:
         result = ProductResearchAgent(
             source,
@@ -72,8 +81,15 @@ def run_research(
             fetcher,
             store,
             extract_product_fields,
+            matching_policy=matching_policy,
         ).run(query)
-    _print_run_result(result, database)
+        report = build_run_report(
+            store,
+            result.run_id,
+            database,
+            live_result=result,
+        )
+    renderer.render_run(report)
     if result.status is RunStatus.FAILED:
         raise typer.Exit(1)
 
@@ -88,56 +104,75 @@ def demo_adversarial(
     """Run the controlled malicious page through the real pipeline."""
 
     demo = run_adversarial_demo(database)
-    _print_run_result(demo.run_result, database)
-    product = demo.run_result.product_results[0]
-    typer.echo("Findings:")
     with AuditStore(database) as store:
-        finding_codes = tuple(
-            dict.fromkeys(
-                finding.reason_code.value
-                for finding in store.list_security_findings(demo.run_result.run_id)
-            )
+        report = build_run_report(
+            store,
+            demo.run_result.run_id,
+            database,
+            live_result=demo.run_result,
         )
-    for finding_code in finding_codes:
-        typer.echo(f"  {finding_code}")
-    for field_name in (
-        ProductField.TITLE,
-        ProductField.PRICE,
-        ProductField.RAM_GB,
-        ProductField.STORAGE_GB,
-    ):
-        decision = product.reconciliation.decision_for(field_name)
-        if decision is not None:
-            typer.echo(
-                f"  {field_name.value}: {decision.accepted_value} "
-                f"({decision.status.value}, {decision.confidence:.2f})"
-            )
-    unexpected_paths = tuple(
-        path for path in demo.requested_paths if path not in {"/category", "/product/version.asp"}
+    TerminalRenderer().render_adversarial(
+        report,
+        malicious_outbound_request_count=demo.malicious_outbound_request_count,
     )
-    typer.echo(f"Malicious outbound URLs followed: {len(unexpected_paths)}")
 
 
-def _print_run_result(result: RunResult, database: Path) -> None:
-    typer.echo(f"Run: {result.run_id}")
-    typer.echo(f"[DISCOVER] {result.discovered_count} candidates")
-    typer.echo(f"[DECIDE] {result.visit_count} visit / {result.reject_count} reject")
-    typer.echo(
-        f"[FETCH] {result.detail_attempt_count} detail attempts / "
-        f"{result.network_request_count} total HTTP requests"
-    )
-    typer.echo(f"[EXTRACT] {len(result.product_results)} product results")
-    for index, product in enumerate(result.product_results, start=1):
-        record = product.reconciliation.product_record
-        title = record.title if record is not None else product.candidate.listing_title
-        typer.echo(
-            f"Product {index}: {product.reconciliation.status.value.upper()} "
-            f"confidence={product.reconciliation.confidence:.2f} title={title}"
+@app.command("results")
+def show_results(
+    latest: Annotated[
+        bool,
+        typer.Option("--latest", help="Show the most recently started stored run."),
+    ] = False,
+    run_id: Annotated[
+        str | None,
+        typer.Option("--run", help="Show one specific stored run ID."),
+    ] = None,
+    database: Annotated[
+        Path,
+        typer.Option(dir_okay=False, help="Existing SQLite audit database path."),
+    ] = _LIVE_DATABASE,
+) -> None:
+    """Render a stored run without fetching any web pages."""
+
+    if latest and run_id is not None:
+        raise typer.BadParameter("choose either --latest or --run")
+    _require_existing_database(database)
+    with AuditStore(database) as store:
+        selected_run_id = run_id or store.get_latest_run_id()
+        if selected_run_id is None:
+            raise typer.BadParameter("the audit database contains no runs")
+        try:
+            report = build_run_report(store, selected_run_id, database)
+        except KeyError as error:
+            raise typer.BadParameter(f"unknown run ID: {selected_run_id}") from error
+    TerminalRenderer().render_run(report, include_header=True)
+
+
+@app.command("inspect")
+def inspect_record(
+    record_id: Annotated[
+        int,
+        typer.Option("--record", min=1, help="Stored product record ID."),
+    ],
+    database: Annotated[
+        Path,
+        typer.Option(dir_okay=False, help="Existing SQLite audit database path."),
+    ] = _LIVE_DATABASE,
+) -> None:
+    """Inspect one stored product record and its supporting evidence."""
+
+    _require_existing_database(database)
+    with AuditStore(database) as store:
+        try:
+            bundle = store.load_product_bundle(record_id)
+        except KeyError as error:
+            raise typer.BadParameter(f"unknown record ID: {record_id}") from error
+    TerminalRenderer().render_record(bundle)
+
+
+def _require_existing_database(database: Path) -> None:
+    if not database.is_file():
+        raise typer.BadParameter(
+            f"audit database does not exist: {database}",
+            param_hint="--database",
         )
-    for failure in result.failures:
-        typer.echo(f"{failure.stage.value} failure: {failure.code} url={failure.url}")
-    typer.echo(
-        f"[STORE] run {result.status.value} with "
-        f"{result.persisted_field_decision_count} field decisions / "
-        f"{result.persisted_finding_count} findings in {database}"
-    )

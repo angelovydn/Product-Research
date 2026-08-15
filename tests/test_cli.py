@@ -1,6 +1,9 @@
 from typer.testing import CliRunner
 
+from product_research.adversarial import run_adversarial_demo
 from product_research.cli import app
+from product_research.fetcher import SafeFetcher
+from product_research.persistence import AuditStore
 
 runner = CliRunner()
 
@@ -25,6 +28,15 @@ def test_run_help_exposes_structured_query_options() -> None:
         assert option in result.stdout
 
 
+def test_results_and_inspect_help_are_available() -> None:
+    results = runner.invoke(app, ["results", "--help"])
+    inspect = runner.invoke(app, ["inspect", "--help"])
+
+    assert results.exit_code == inspect.exit_code == 0
+    assert "--latest" in results.stdout and "--run" in results.stdout
+    assert "--record" in inspect.stdout
+
+
 def test_adversarial_demo_runs_the_real_pipeline_without_following_links(tmp_path) -> None:
     database = tmp_path / "cli-adversarial.sqlite3"
 
@@ -34,17 +46,51 @@ def test_adversarial_demo_runs_the_real_pipeline_without_following_links(tmp_pat
     )
 
     assert result.exit_code == 0
-    assert "[DISCOVER] 1 candidates" in result.stdout
-    assert "[FETCH] 1 detail attempts / 2 total HTTP requests" in result.stdout
-    assert "Product 1: REVIEW confidence=0.65" in result.stdout
-    for finding_code in (
-        "html_comment_excluded",
-        "hidden_dom_excluded",
-        "metadata_quarantined",
-        "control_characters_normalized",
-        "instruction_pattern",
-        "jsonld_visible_conflict",
+    for content in (
+        "Controlled adversarial page",
+        "HTML comment",
+        "Hidden DOM claims",
+        "Metadata instruction",
+        "Contradictory JSON-LD",
+        "Visible instruction-like text",
+        "Terminal control characters",
+        "REVIEW",
+        "Malicious outbound requests followed: 0",
     ):
-        assert finding_code in result.stdout
-    assert "Malicious outbound URLs followed: 0" in result.stdout
+        assert content in result.stdout
     assert database.is_file()
+
+
+def test_results_latest_and_record_inspection_use_sqlite_without_network(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    database = tmp_path / "offline.sqlite3"
+    demo = run_adversarial_demo(database)
+
+    def fail_if_called(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("offline commands must not call SafeFetcher")
+
+    monkeypatch.setattr(SafeFetcher, "fetch", fail_if_called)
+    latest = runner.invoke(
+        app,
+        ["results", "--latest", "--database", str(database)],
+    )
+    specific = runner.invoke(
+        app,
+        ["results", "--run", demo.run_result.run_id, "--database", str(database)],
+    )
+    with AuditStore(database) as store:
+        record_id = store.list_product_record_ids(demo.run_result.run_id)[0]
+    inspection = runner.invoke(
+        app,
+        ["inspect", "--record", str(record_id), "--database", str(database)],
+    )
+
+    assert latest.exit_code == specific.exit_code == inspection.exit_code == 0
+    assert "SQLite" in latest.stdout and "network" in latest.stdout
+    assert demo.run_result.run_id in latest.stdout
+    assert "Validated laptop comparison" in specific.stdout
+    assert "Field decisions" in inspection.stdout
+    assert "Candidate evidence" in inspection.stdout

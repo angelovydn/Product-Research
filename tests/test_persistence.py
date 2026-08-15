@@ -234,6 +234,24 @@ def test_initialization_is_idempotent_and_preserves_existing_runs(tmp_path) -> N
     }.issubset(table_names)
 
 
+def test_latest_run_id_uses_start_time_then_insertion_order(tmp_path) -> None:
+    with AuditStore(tmp_path / "latest.sqlite3") as store:
+        assert store.get_latest_run_id() is None
+        store.create_run(
+            target_query(),
+            STARTED_AT + timedelta(minutes=1),
+            run_id="later-start",
+        )
+        store.create_run(target_query(), STARTED_AT, run_id="earlier-start")
+        store.create_run(
+            target_query(),
+            STARTED_AT + timedelta(minutes=1),
+            run_id="later-insert",
+        )
+
+        assert store.get_latest_run_id() == "later-insert"
+
+
 def test_realistic_audit_chain_round_trips_models_and_findings(tmp_path) -> None:
     database = tmp_path / "audit.sqlite3"
     decisions = field_decisions()

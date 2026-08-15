@@ -244,6 +244,19 @@ class AuditStore:
             status=RunStatus(row["status"]),
         )
 
+    def get_latest_run_id(self) -> str | None:
+        """Return the most recently started run ID without changing database state."""
+
+        row = self._connection.execute(
+            """
+            SELECT run_id
+            FROM runs
+            ORDER BY started_at DESC, rowid DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        return None if row is None else str(row["run_id"])
+
     def record_page(
         self,
         run_id: str,

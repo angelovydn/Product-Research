@@ -22,6 +22,7 @@ from product_research.url_policy import HostRule, URLPolicy
 
 _CATEGORY_PATH = "/category"
 _PRODUCT_PATH = "/product/version.asp"
+_EXPECTED_REQUEST_PATHS = (_CATEGORY_PATH, _PRODUCT_PATH)
 
 _CATEGORY_HTML = b"""<!doctype html>
 <html><body><div id="productList"><article class="OfferBox">
@@ -166,6 +167,12 @@ class AdversarialDemoResult:
 
     run_result: RunResult
     requested_paths: tuple[str, ...]
+
+    @property
+    def malicious_outbound_request_count(self) -> int:
+        """Return actual HTTP attempts beyond the two controlled workflow requests."""
+
+        return max(0, self.run_result.network_request_count - len(_EXPECTED_REQUEST_PATHS))
 
 
 @dataclass(slots=True)

@@ -115,6 +115,8 @@ def test_complete_agent_workflow_is_bounded_and_auditable(tmp_path) -> None:
     try:
         assert result.status is RunStatus.COMPLETED
         assert result.discovered_count == 5
+        assert len(result.ranked_candidates) == 5
+        assert all(item.signals for item in result.ranked_candidates)
         assert result.visit_count == 3
         assert result.reject_count == 2
         assert result.detail_attempt_count == 3
@@ -192,6 +194,7 @@ def test_category_failure_finishes_the_run_as_failed(tmp_path) -> None:
         assert requested_urls == [THINKPAD_CATEGORY_URL]
         assert result.status is RunStatus.FAILED
         assert result.category_page_id is None
+        assert result.ranked_candidates == ()
         assert result.discovered_count == result.detail_attempt_count == 0
         assert result.network_request_count == 1
         assert result.product_results == ()
@@ -210,6 +213,7 @@ def test_adversarial_page_is_contained_end_to_end_and_persisted(tmp_path) -> Non
     result = demo.run_result
 
     assert demo.requested_paths == ("/category", "/product/version.asp")
+    assert demo.malicious_outbound_request_count == 0
     assert result.network_request_count == 2
     assert result.status is RunStatus.COMPLETED
     assert result.discovered_count == result.visit_count == 1

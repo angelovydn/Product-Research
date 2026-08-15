@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "product-research"
+version = "0.1.0"
+description = "Terminal-first structured product research from untrusted commerce pages"
+requires-python = ">=3.12"
+dependencies = [
+  "typer>=0.12,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8,<9",
+  "ruff>=0.6,<1",
+]
+
+[project.scripts]
+product-research = "product_research.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/product_research"]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"

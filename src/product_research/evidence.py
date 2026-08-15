@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from hashlib import sha256
+from urllib.parse import quote
 
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
@@ -434,7 +435,29 @@ def _tag_path(tag: Tag) -> str:
             if isinstance(sibling, Tag) and sibling.name == current.name:
                 position += 1
             sibling = sibling.previous_sibling
-        parts.append(f"{current.name}:nth-of-type({position})")
+        parts.append(f"{_tag_descriptor(current)}:nth-of-type({position})")
         parent = current.parent
         current = parent if isinstance(parent, Tag) else None
     return " > ".join(reversed(parts))
+
+
+def _tag_descriptor(tag: Tag) -> str:
+    """Retain bounded id/class context as inert, percent-escaped provenance."""
+
+    descriptor = tag.name
+    element_id = tag.get("id")
+    if type(element_id) is str and element_id:
+        descriptor += f"#{_path_token(element_id, maximum=120)}"
+
+    classes = tag.get("class")
+    if isinstance(classes, list):
+        for class_name in classes[:8]:
+            if type(class_name) is str and class_name:
+                descriptor += f".{_path_token(class_name, maximum=80)}"
+    return descriptor
+
+
+def _path_token(value: str, *, maximum: int) -> str:
+    return quote(
+        value[:maximum], safe="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+    )

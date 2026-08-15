@@ -168,3 +168,17 @@ def test_evidence_identity_and_page_digest_are_deterministic() -> None:
     assert len(first.response_sha256) == 64
     assert len({item.id for item in first.visible_evidence}) == 2
     assert all(item.page_url == PAGE_URL for item in first.visible_evidence)
+
+
+def test_structural_path_retains_bounded_inert_id_and_class_context() -> None:
+    evidence = isolate_evidence(
+        page(
+            '<div id="ProductTitle"><h1 class="primary heading">ThinkPad</h1></div>'
+            '<span class="VersionOfferPrice weird[selector]">£399.97</span>'
+        )
+    )
+
+    title, price = evidence.visible_evidence
+    assert "div#ProductTitle" in title.selector_or_path
+    assert "h1.primary.heading" in title.selector_or_path
+    assert "span.VersionOfferPrice.weird%5Bselector%5D" in price.selector_or_path

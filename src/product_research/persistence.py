@@ -339,7 +339,7 @@ class AuditStore:
                 self._store_evidence(run_id, item)
 
     def load_candidate(self, page_id: int) -> StoredCandidate:
-        """Load a candidate decision as the Milestone 1 model."""
+        """Load a candidate decision as the application domain model."""
 
         _validate_identifier(page_id, "page_id")
         row = self._connection.execute(

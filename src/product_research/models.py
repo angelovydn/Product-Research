@@ -62,6 +62,7 @@ class ReasonCode(StrEnum):
 
     SIMILARITY_THRESHOLD_MET = "similarity_threshold_met"
     SIMILARITY_BELOW_THRESHOLD = "similarity_below_threshold"
+    VISIT_BUDGET_EXCEEDED = "visit_budget_exceeded"
     MODEL_MISMATCH = "model_mismatch"
     UNSAFE_NAVIGATION_TARGET = "unsafe_navigation_target"
     MISSING_REQUIRED_FIELD = "missing_required_field"

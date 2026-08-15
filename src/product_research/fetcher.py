@@ -142,6 +142,7 @@ class SafeFetcher:
             trust_env=False,
         )
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._request_count = 0
 
     def __enter__(self) -> Self:
         return self
@@ -153,6 +154,12 @@ class SafeFetcher:
         """Close the fetcher's bounded HTTP client."""
 
         self._client.close()
+
+    @property
+    def request_count(self) -> int:
+        """Return the number of HTTP requests attempted by this fetcher."""
+
+        return self._request_count
 
     def fetch(self, untrusted_url: str) -> FetchedPage:
         """Authorize and retrieve one bounded HTML response."""
@@ -169,6 +176,7 @@ class SafeFetcher:
                     f"request limit of {self._limits.max_requests} was reached",
                 )
             request_count += 1
+            self._request_count += 1
             try:
                 with self._client.stream(
                     "GET",

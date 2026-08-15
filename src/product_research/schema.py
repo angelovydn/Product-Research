@@ -1,6 +1,6 @@
 """SQLite schema owned by the audit persistence layer."""
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA_SQL = """
 BEGIN IMMEDIATE;
@@ -151,7 +151,9 @@ CREATE TABLE IF NOT EXISTS security_findings (
             'jsonld_visible_conflict', 'listing_detail_price_conflict',
             'contradictory_ram_values', 'evidence_agreement',
             'contradictory_visible_evidence', 'listing_detail_mismatch',
-            'schema_validation_failed', 'identity_mismatch'
+            'schema_validation_failed', 'identity_mismatch',
+            'html_comment_excluded', 'hidden_dom_excluded',
+            'metadata_quarantined', 'control_characters_normalized'
         )
     ),
     detail TEXT NOT NULL
@@ -180,7 +182,7 @@ CREATE TABLE IF NOT EXISTS trace_events (
 
 CREATE INDEX IF NOT EXISTS trace_events_run_id_idx ON trace_events(run_id);
 
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 COMMIT;
 """
 
@@ -293,5 +295,62 @@ DROP TABLE security_findings_v1;
 CREATE INDEX security_findings_run_id_idx ON security_findings(run_id);
 
 PRAGMA user_version = 2;
+COMMIT;
+"""
+
+
+MIGRATION_2_TO_3_SQL = """
+BEGIN IMMEDIATE;
+
+ALTER TABLE security_finding_evidence RENAME TO security_finding_evidence_v2;
+ALTER TABLE security_findings RENAME TO security_findings_v2;
+DROP INDEX security_findings_run_id_idx;
+
+CREATE TABLE security_findings (
+    finding_id INTEGER PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+    page_id INTEGER REFERENCES pages(page_id) ON DELETE CASCADE,
+    occurred_at TEXT NOT NULL,
+    reason_code TEXT NOT NULL CHECK (
+        reason_code IN (
+            'similarity_threshold_met', 'similarity_below_threshold',
+            'visit_budget_exceeded', 'model_mismatch',
+            'unsafe_navigation_target', 'missing_required_field', 'low_confidence',
+            'url_in_text_field', 'instruction_pattern', 'hidden_only_evidence',
+            'jsonld_visible_conflict', 'listing_detail_price_conflict',
+            'contradictory_ram_values', 'evidence_agreement',
+            'contradictory_visible_evidence', 'listing_detail_mismatch',
+            'schema_validation_failed', 'identity_mismatch',
+            'html_comment_excluded', 'hidden_dom_excluded',
+            'metadata_quarantined', 'control_characters_normalized'
+        )
+    ),
+    detail TEXT NOT NULL
+);
+
+INSERT INTO security_findings (
+    finding_id, run_id, page_id, occurred_at, reason_code, detail
+)
+SELECT finding_id, run_id, page_id, occurred_at, reason_code, detail
+FROM security_findings_v2;
+
+CREATE TABLE security_finding_evidence (
+    finding_id INTEGER NOT NULL REFERENCES security_findings(finding_id) ON DELETE CASCADE,
+    evidence_pk INTEGER NOT NULL REFERENCES evidence(evidence_pk) ON DELETE RESTRICT,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    PRIMARY KEY (finding_id, evidence_pk),
+    UNIQUE (finding_id, position)
+);
+
+INSERT INTO security_finding_evidence (finding_id, evidence_pk, position)
+SELECT finding_id, evidence_pk, position
+FROM security_finding_evidence_v2;
+
+DROP TABLE security_finding_evidence_v2;
+DROP TABLE security_findings_v2;
+
+CREATE INDEX security_findings_run_id_idx ON security_findings(run_id);
+
+PRAGMA user_version = 3;
 COMMIT;
 """

@@ -79,6 +79,10 @@ class ReasonCode(StrEnum):
     LISTING_DETAIL_MISMATCH = "listing_detail_mismatch"
     SCHEMA_VALIDATION_FAILED = "schema_validation_failed"
     IDENTITY_MISMATCH = "identity_mismatch"
+    HTML_COMMENT_EXCLUDED = "html_comment_excluded"
+    HIDDEN_DOM_EXCLUDED = "hidden_dom_excluded"
+    METADATA_QUARANTINED = "metadata_quarantined"
+    CONTROL_CHARACTERS_NORMALIZED = "control_characters_normalized"
 
 
 def _require_exact_type(value: object, expected_type: type, name: str) -> None:

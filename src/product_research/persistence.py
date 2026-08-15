@@ -30,7 +30,12 @@ from product_research.models import (
     ReasonCode,
     VisitDecision,
 )
-from product_research.schema import MIGRATION_1_TO_2_SQL, SCHEMA_SQL, SCHEMA_VERSION
+from product_research.schema import (
+    MIGRATION_1_TO_2_SQL,
+    MIGRATION_2_TO_3_SQL,
+    SCHEMA_SQL,
+    SCHEMA_VERSION,
+)
 
 JsonScalar = str | int | float | bool | None
 
@@ -141,16 +146,17 @@ class AuditStore:
         """Create or explicitly migrate the schema and reject unknown versions."""
 
         version = self.schema_version
-        if version not in {0, 1, SCHEMA_VERSION}:
+        if version not in {0, 1, 2, SCHEMA_VERSION}:
             raise RuntimeError(
-                f"unsupported SQLite schema version {version}; expected 0, 1, or {SCHEMA_VERSION}"
+                f"unsupported SQLite schema version {version}; expected 0 through {SCHEMA_VERSION}"
             )
         try:
             if version == 1:
                 self._connection.executescript(MIGRATION_1_TO_2_SQL)
-                self._connection.executescript(SCHEMA_SQL)
-            else:
-                self._connection.executescript(SCHEMA_SQL)
+                version = 2
+            if version == 2:
+                self._connection.executescript(MIGRATION_2_TO_3_SQL)
+            self._connection.executescript(SCHEMA_SQL)
         except Exception:
             if self._connection.in_transaction:
                 self._connection.rollback()
@@ -300,6 +306,25 @@ class AuditStore:
                 )
         return page_id
 
+    def record_evidence(
+        self,
+        run_id: str,
+        page_id: int,
+        evidence: tuple[EvidenceRef, ...],
+    ) -> None:
+        """Persist isolated page evidence before decisions or findings cite it."""
+
+        _validate_text(run_id, "run_id")
+        _validate_identifier(page_id, "page_id")
+        _validate_model_tuple(evidence, EvidenceRef, "evidence")
+        _index_evidence(evidence)
+        with self._transaction():
+            page = self._page_in_run(run_id, page_id)
+            if any(item.page_url != page["source_url"] for item in evidence):
+                raise ValueError("evidence must belong to its observed page")
+            for item in evidence:
+                self._store_evidence(run_id, item)
+
     def load_candidate(self, page_id: int) -> StoredCandidate:
         """Load a candidate decision as the Milestone 1 model."""
 
@@ -357,6 +382,24 @@ class AuditStore:
             run_id=row["run_id"],
             observed_at=_deserialize_datetime(row["observed_at"]),
             candidate=candidate,
+        )
+
+    def list_candidate_page_ids(self, run_id: str) -> tuple[int, ...]:
+        """List every persisted candidate decision for a run in page order."""
+
+        _validate_text(run_id, "run_id")
+        return tuple(
+            row["page_id"]
+            for row in self._connection.execute(
+                """
+                SELECT p.page_id
+                FROM pages AS p
+                JOIN candidate_decisions AS c ON c.page_id = p.page_id
+                WHERE p.run_id = ?
+                ORDER BY p.page_id
+                """,
+                (run_id,),
+            )
         )
 
     def record_product_bundle(

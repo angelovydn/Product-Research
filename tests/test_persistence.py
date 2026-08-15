@@ -206,7 +206,7 @@ def bundle_evidence() -> tuple[EvidenceRef, ...]:
 def test_initialization_is_idempotent_and_preserves_existing_runs(tmp_path) -> None:
     database = tmp_path / "audit.sqlite3"
     with AuditStore(database) as store:
-        assert store.schema_version == 2
+        assert store.schema_version == 3
         assert store.foreign_keys_enabled
         store.initialize()
         store.initialize()
@@ -314,7 +314,7 @@ def test_schema_version_one_migrates_without_deleting_existing_data(tmp_path) ->
             "            'schema_validation_failed', 'identity_mismatch'",
             "",
         )
-        .replace("PRAGMA user_version = 2;", "PRAGMA user_version = 1;")
+        .replace("PRAGMA user_version = 3;", "PRAGMA user_version = 1;")
     )
     connection = sqlite3.connect(database)
     connection.executescript(legacy_schema)
@@ -422,7 +422,7 @@ def test_schema_version_one_migrates_without_deleting_existing_data(tmp_path) ->
     connection.close()
 
     with AuditStore(database) as store:
-        assert store.schema_version == 2
+        assert store.schema_version == 3
         assert store.get_run("legacy-run").target_query.raw_query == "legacy ThinkPad"
         assert store.load_product_bundle(1).field_decisions[0].accepted_value == (
             "Lenovo ThinkPad T14 Gen 2"
@@ -436,7 +436,7 @@ def test_schema_version_one_migrates_without_deleting_existing_data(tmp_path) ->
     assert "condition_grade" in columns
 
     with AuditStore(database) as reopened:
-        assert reopened.schema_version == 2
+        assert reopened.schema_version == 3
         assert reopened.get_run("legacy-run").status is RunStatus.RUNNING
 
 

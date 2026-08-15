@@ -39,7 +39,7 @@ _STORAGE_WITH_TYPE = re.compile(
     re.IGNORECASE,
 )
 _STORAGE_TYPE = re.compile(r"\b(NVMe\s+SSD|SSD|HDD|eMMC)\b", re.IGNORECASE)
-_MODEL = re.compile(r"\bThinkPad\s+(T14s?)\b", re.IGNORECASE)
+_MODEL = re.compile(r"\bThinkPad\s+([A-Z]\d{2}[A-Z]?)\b", re.IGNORECASE)
 _CONDITION = re.compile(
     r"^(pristine|excellent|very good|good|fair|new|refurbished)(?:\s+condition)?\s*»?$",
     re.IGNORECASE,
@@ -188,9 +188,9 @@ def extract_product_fields(
     _extract_main_prices(visible, proposals)
 
     for item in visible:
-        condition = _parse_condition_summary(item.normalized_text)
-        if condition is not None:
-            proposals.add(ProductField.CONDITION, condition, (item,))
+        condition_grade = _parse_condition_summary(item.normalized_text)
+        if condition_grade is not None:
+            proposals.add(ProductField.CONDITION_GRADE, condition_grade, (item,))
 
     rows = _specification_rows(visible)
     _extract_specifications(rows, proposals)
@@ -263,8 +263,8 @@ def _extract_title_identity_and_hardware(
 
     model = _MODEL.search(title)
     if model is not None:
-        suffix = "T14s" if model.group(1).casefold() == "t14s" else "T14"
-        proposals.add(ProductField.MODEL, f"ThinkPad {suffix}", (evidence,))
+        model_code = model.group(1).upper()
+        proposals.add(ProductField.MODEL, f"ThinkPad {model_code}", (evidence,))
 
     for ram_gb in _parse_ram_with_context(title):
         proposals.add(ProductField.RAM_GB, ram_gb, (evidence,))

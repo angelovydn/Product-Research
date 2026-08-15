@@ -30,7 +30,7 @@ from product_research.models import (
     ReasonCode,
     VisitDecision,
 )
-from product_research.schema import SCHEMA_SQL, SCHEMA_VERSION
+from product_research.schema import MIGRATION_1_TO_2_SQL, SCHEMA_SQL, SCHEMA_VERSION
 
 JsonScalar = str | int | float | bool | None
 
@@ -138,15 +138,19 @@ class AuditStore:
         return bool(self._connection.execute("PRAGMA foreign_keys").fetchone()[0])
 
     def initialize(self) -> None:
-        """Create the schema once and reject unknown newer/older versions."""
+        """Create or explicitly migrate the schema and reject unknown versions."""
 
         version = self.schema_version
-        if version not in {0, SCHEMA_VERSION}:
+        if version not in {0, 1, SCHEMA_VERSION}:
             raise RuntimeError(
-                f"unsupported SQLite schema version {version}; expected {SCHEMA_VERSION}"
+                f"unsupported SQLite schema version {version}; expected 0, 1, or {SCHEMA_VERSION}"
             )
         try:
-            self._connection.executescript(SCHEMA_SQL)
+            if version == 1:
+                self._connection.executescript(MIGRATION_1_TO_2_SQL)
+                self._connection.executescript(SCHEMA_SQL)
+            else:
+                self._connection.executescript(SCHEMA_SQL)
         except Exception:
             if self._connection.in_transaction:
                 self._connection.rollback()
@@ -390,12 +394,12 @@ class AuditStore:
                 """
                 INSERT INTO product_records (
                     page_id, fetched_at, title, brand, model, price_amount,
-                    price_currency, condition, seller, shipping_price_amount,
+                    price_currency, condition, condition_grade, seller, shipping_price_amount,
                     shipping_price_currency, availability, cpu, ram_gb, storage_gb,
                     storage_type, screen_inches, operating_system, confidence, status,
                     rejection_reasons_json
                 ) VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
                 """,
                 (
@@ -407,6 +411,7 @@ class AuditStore:
                     str(record.price.amount),
                     record.price.currency,
                     record.condition,
+                    record.condition_grade,
                     record.seller,
                     shipping_amount,
                     shipping_currency,
@@ -1110,6 +1115,7 @@ def _product_record_from_row(row: sqlite3.Row) -> ProductRecord:
         brand=row["brand"],
         model=row["model"],
         condition=row["condition"],
+        condition_grade=row["condition_grade"],
         seller=row["seller"],
         shipping_price=shipping_price,
         availability=row["availability"],

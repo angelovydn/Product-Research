@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
@@ -19,6 +20,7 @@ from product_research.models import (
     VisitDecision,
 )
 from product_research.persistence import AuditStore, RunStatus
+from product_research.schema import SCHEMA_SQL
 
 STARTED_AT = datetime(2026, 8, 15, 9, 0, tzinfo=UTC)
 OBSERVED_AT = datetime(2026, 8, 15, 9, 1, tzinfo=UTC)
@@ -121,6 +123,7 @@ def product_record() -> ProductRecord:
         brand="Lenovo",
         model="T14 Gen 2",
         condition="Refurbished",
+        condition_grade="Excellent",
         seller="Example Seller",
         shipping_price=Money(Decimal("0.00"), "GBP"),
         availability="In stock",
@@ -203,7 +206,7 @@ def bundle_evidence() -> tuple[EvidenceRef, ...]:
 def test_initialization_is_idempotent_and_preserves_existing_runs(tmp_path) -> None:
     database = tmp_path / "audit.sqlite3"
     with AuditStore(database) as store:
-        assert store.schema_version == 1
+        assert store.schema_version == 2
         assert store.foreign_keys_enabled
         store.initialize()
         store.initialize()
@@ -285,6 +288,7 @@ def test_realistic_audit_chain_round_trips_models_and_findings(tmp_path) -> None
     }
     assert bundle.record.price.amount.as_tuple() == Decimal("599.990").as_tuple()
     assert bundle.record.shipping_price == Money(Decimal("0.00"), "GBP")
+    assert bundle.record.condition_grade == "Excellent"
     assert bundle.record.fetched_at == FETCHED_AT
     assert bundle.record.fetched_at.tzinfo is not None
     assert bundle.field_decisions[2].status is DecisionStatus.REJECTED
@@ -297,6 +301,143 @@ def test_realistic_audit_chain_round_trips_models_and_findings(tmp_path) -> None
     assert trace_events[0].details == {"candidate_count": 2, "field": "price"}
     assert stored_run.status is RunStatus.COMPLETED
     assert stored_run.finished_at == FETCHED_AT + timedelta(minutes=1)
+
+
+def test_schema_version_one_migrates_without_deleting_existing_data(tmp_path) -> None:
+    database = tmp_path / "version-one.sqlite3"
+    legacy_schema = (
+        SCHEMA_SQL.replace("    condition_grade TEXT,\n", "")
+        .replace("'condition', 'condition_grade', 'seller'", "'condition', 'seller'")
+        .replace(
+            ", 'evidence_agreement',\n"
+            "            'contradictory_visible_evidence', 'listing_detail_mismatch',\n"
+            "            'schema_validation_failed', 'identity_mismatch'",
+            "",
+        )
+        .replace("PRAGMA user_version = 2;", "PRAGMA user_version = 1;")
+    )
+    connection = sqlite3.connect(database)
+    connection.executescript(legacy_schema)
+    connection.execute(
+        """
+        INSERT INTO runs (run_id, started_at, target_query_json, status)
+        VALUES (?, ?, ?, ?)
+        """,
+        (
+            "legacy-run",
+            "2026-08-15T09:00:00.000000Z",
+            json.dumps(
+                {
+                    "brand": None,
+                    "condition_preferences": [],
+                    "family": None,
+                    "generation": None,
+                    "model": None,
+                    "ram_gb": None,
+                    "raw_query": "legacy ThinkPad",
+                    "storage_gb": None,
+                }
+            ),
+            "running",
+        ),
+    )
+    connection.execute(
+        """
+        INSERT INTO pages (page_id, run_id, source, source_url, observed_at)
+        VALUES (1, 'legacy-run', 'example-shop',
+                'https://shop.example/products/t14-gen-2',
+                '2026-08-15T09:01:00.000000Z')
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO product_records (
+            record_id, page_id, fetched_at, title, price_amount, price_currency,
+            confidence, status, rejection_reasons_json
+        ) VALUES (
+            1, 1, '2026-08-15T09:02:00.000000Z', 'Lenovo ThinkPad T14 Gen 2',
+            '599.99', 'GBP', 0.85, 'accepted', '[]'
+        )
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO evidence (
+            evidence_pk, run_id, evidence_id, page_url, source_kind,
+            selector_or_path, raw_text, normalized_text, visible
+        ) VALUES (
+            1, 'legacy-run', 'legacy-title',
+            'https://shop.example/products/t14-gen-2', 'visible_dom', 'h1',
+            'Lenovo ThinkPad T14 Gen 2', 'Lenovo ThinkPad T14 Gen 2', 1
+        )
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO field_decisions (
+            field_decision_id, record_id, field_name, candidate_values_json,
+            accepted_value_json, confidence, status, reason_codes_json
+        ) VALUES (1, 1, 'title', ?, ?, 0.85, 'accepted', '[]')
+        """,
+        (
+            json.dumps(
+                [
+                    {
+                        "evidence_ids": ["legacy-title"],
+                        "field_name": "title",
+                        "value": {
+                            "type": "string",
+                            "value": "Lenovo ThinkPad T14 Gen 2",
+                        },
+                    }
+                ]
+            ),
+            json.dumps({"type": "string", "value": "Lenovo ThinkPad T14 Gen 2"}),
+        ),
+    )
+    connection.execute(
+        """
+        INSERT INTO field_decision_evidence (
+            field_decision_id, evidence_pk, selected, position, selected_position
+        ) VALUES (1, 1, 1, 0, 0)
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO security_findings (
+            finding_id, run_id, page_id, occurred_at, reason_code, detail
+        ) VALUES (
+            1, 'legacy-run', 1, '2026-08-15T09:02:00.000000Z',
+            'jsonld_visible_conflict', 'legacy finding'
+        )
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO security_finding_evidence (finding_id, evidence_pk, position)
+        VALUES (1, 1, 0)
+        """
+    )
+    connection.commit()
+    connection.close()
+
+    with AuditStore(database) as store:
+        assert store.schema_version == 2
+        assert store.get_run("legacy-run").target_query.raw_query == "legacy ThinkPad"
+        assert store.load_product_bundle(1).field_decisions[0].accepted_value == (
+            "Lenovo ThinkPad T14 Gen 2"
+        )
+        assert store.list_security_findings("legacy-run")[0].detail == "legacy finding"
+        store.initialize()
+
+    connection = sqlite3.connect(database)
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(product_records)")}
+    connection.close()
+    assert "condition_grade" in columns
+
+    with AuditStore(database) as reopened:
+        assert reopened.schema_version == 2
+        assert reopened.get_run("legacy-run").status is RunStatus.RUNNING
 
 
 def test_rejected_candidate_survives_round_trip(tmp_path) -> None:

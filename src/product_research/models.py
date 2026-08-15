@@ -30,6 +30,7 @@ class ProductField(StrEnum):
     MODEL = "model"
     PRICE = "price"
     CONDITION = "condition"
+    CONDITION_GRADE = "condition_grade"
     SELLER = "seller"
     SHIPPING_PRICE = "shipping_price"
     AVAILABILITY = "availability"
@@ -73,6 +74,11 @@ class ReasonCode(StrEnum):
     JSONLD_VISIBLE_CONFLICT = "jsonld_visible_conflict"
     LISTING_DETAIL_PRICE_CONFLICT = "listing_detail_price_conflict"
     CONTRADICTORY_RAM_VALUES = "contradictory_ram_values"
+    EVIDENCE_AGREEMENT = "evidence_agreement"
+    CONTRADICTORY_VISIBLE_EVIDENCE = "contradictory_visible_evidence"
+    LISTING_DETAIL_MISMATCH = "listing_detail_mismatch"
+    SCHEMA_VALIDATION_FAILED = "schema_validation_failed"
+    IDENTITY_MISMATCH = "identity_mismatch"
 
 
 def _require_exact_type(value: object, expected_type: type, name: str) -> None:
@@ -332,6 +338,7 @@ class ProductRecord:
     brand: str | None = None
     model: str | None = None
     condition: str | None = None
+    condition_grade: str | None = None
     seller: str | None = None
     shipping_price: Money | None = None
     availability: str | None = None
@@ -360,6 +367,7 @@ class ProductRecord:
             "brand",
             "model",
             "condition",
+            "condition_grade",
             "seller",
             "availability",
             "cpu",

@@ -154,6 +154,7 @@ def test_title_identity_and_labelled_specifications_are_extracted() -> None:
     assert values(extraction, ProductField.STORAGE_GB) == [512]
     assert values(extraction, ProductField.STORAGE_TYPE) == ["SSD"]
     assert values(extraction, ProductField.CONDITION) == ["Excellent"]
+    assert values(extraction, ProductField.CONDITION_GRADE) == ["Excellent"]
 
 
 def test_contradictory_title_and_specification_values_both_survive() -> None:

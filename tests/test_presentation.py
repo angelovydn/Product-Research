@@ -28,6 +28,7 @@ from product_research.presentation import (
     CandidateReport,
     ProductReport,
     RunReport,
+    StepThroughRenderer,
     TerminalRenderer,
     build_run_report,
 )
@@ -236,6 +237,35 @@ def render(report: RunReport) -> str:
     return output.getvalue()
 
 
+def render_step(report: RunReport) -> tuple[list[str], str]:
+    output = StringIO()
+    snapshots: list[str] = []
+    renderer = TerminalRenderer(
+        Console(
+            file=output,
+            width=180,
+            color_system=None,
+            force_terminal=False,
+            markup=True,
+            highlight=False,
+        )
+    )
+
+    def wait_for_enter() -> None:
+        snapshots.append(output.getvalue())
+
+    StepThroughRenderer(
+        renderer,
+        wait_for_enter=wait_for_enter,
+        clear_screen=False,
+    ).render_run(
+        report,
+        source="Example shop",
+        detail_budget=3,
+    )
+    return snapshots, output.getvalue()
+
+
 def test_normal_report_renders_pipeline_candidates_and_validated_comparison() -> None:
     output = render(normal_report())
 
@@ -253,6 +283,60 @@ def test_normal_report_renders_pipeline_candidates_and_validated_comparison() ->
     assert "ACCEPTED" in output
     assert "REVIEW" in output
     assert "JSON-LD conflicts with visible evidence" in output
+    assert "Press Enter" not in output
+
+
+def test_step_run_reveals_completed_report_in_four_enter_gated_transitions() -> None:
+    screens, rendered = render_step(normal_report())
+
+    assert len(screens) == 4
+    assert "Product Research" in screens[0]
+    assert "Candidate decisions" not in screens[0]
+    assert "Validated laptop comparison" not in screens[0]
+    assert "Press Enter to show discovery decisions..." in screens[0]
+
+    assert "Candidate decisions" in screens[1]
+    assert "3 marked VISIT · 1 rejected" in screens[1]
+    assert "Validated laptop comparison" not in screens[1]
+    assert "Press Enter to explain the selected candidates..." in screens[1]
+
+    assert "Selected candidate signal assessment" in screens[2]
+    assert "4 total HTTP requests" in screens[2]
+    assert "Validated laptop comparison" not in screens[2]
+
+    assert "Validated laptop comparison" in screens[3]
+    assert "Target match" in screens[3]
+    assert "Evidence confidence" in screens[3]
+    assert "Security / evidence" not in screens[3]
+
+    assert rendered.index("Candidate decisions") < rendered.index("Validated laptop comparison")
+    assert "[EVIDENCE]" in rendered
+    assert "[VALIDATE]" in rendered
+    assert "[STORE]" in rendered
+    assert "Security / evidence" in rendered
+    assert "Run ID" in rendered and "Database" in rendered
+    assert "Walkthrough complete." in rendered
+
+
+def test_step_run_adds_one_trusted_gate_before_an_adversarial_walkthrough() -> None:
+    output = StringIO()
+    pauses: list[None] = []
+    step_renderer = StepThroughRenderer(
+        TerminalRenderer(
+            Console(file=output, width=180, color_system=None, force_terminal=False, markup=True)
+        ),
+        wait_for_enter=lambda: pauses.append(None),
+        clear_screen=False,
+    )
+
+    step_renderer.render_run(normal_report(), source="Example shop", detail_budget=3)
+    step_renderer.pause_before_adversarial_walkthrough()
+    rendered = output.getvalue()
+
+    assert len(pauses) == 5
+    assert rendered.index("Walkthrough complete.") < rendered.index(
+        "Press Enter to start the adversarial walkthrough..."
+    )
 
 
 def test_missing_optional_fields_and_comparison_summary_render_cleanly() -> None:
@@ -263,6 +347,12 @@ def test_missing_optional_fields_and_comparison_summary_render_cleanly() -> None
     assert "Lenovo ThinkPad T14 Gen 5" in output
     assert "No selected candidate matched every signal" in output
     assert "—" in output
+    assert "Audit decision summary" in output
+    assert "Candidate links" in output
+    assert "Record 1 price" in output
+    assert "visible_dom · evidence price-1" in output
+    assert "Stored field decisions needing attention" in output
+    assert "python -m product_research inspect --record 1 --database audit.sqlite3" in output
 
 
 def test_retained_detail_failure_is_visible_without_hiding_successful_records() -> None:
@@ -310,6 +400,28 @@ def test_untrusted_terminal_text_is_literal_control_escaped_and_display_only_tru
     assert "X" * 150 not in output
 
 
+def test_step_run_keeps_untrusted_text_literal_and_control_escaped() -> None:
+    report = normal_report()
+    hostile = "[bold red]OWNED[/bold red]\x1b[31m" + "X" * 200
+    candidate = replace(report.candidates[0].candidate, listing_title=hostile)
+    candidate_report = replace(report.candidates[0], candidate=candidate)
+    record = replace(report.products[0].bundle.record, title=hostile)
+    bundle = replace(report.products[0].bundle, record=record)
+    product = replace(report.products[0], bundle=bundle, candidate=candidate)
+    hostile_report = replace(
+        report,
+        candidates=(candidate_report, *report.candidates[1:]),
+        products=(product, *report.products[1:]),
+    )
+
+    screens, rendered = render_step(hostile_report)
+
+    assert "\x1b" not in rendered
+    assert "\\u001b" in rendered
+    assert "[bold red]OWNED[/bold red]" in screens[1]
+    assert "X" * 150 not in rendered
+
+
 def test_adversarial_report_contrasts_claims_and_uses_actual_network_count(tmp_path) -> None:
     database = tmp_path / "adversarial.sqlite3"
     demo = run_adversarial_demo(database)
@@ -345,4 +457,58 @@ def test_adversarial_report_contrasts_claims_and_uses_actual_network_count(tmp_p
     assert "Final record: REVIEW" in rendered
     assert "Evidence confidence: 0.65" in rendered
     assert "Malicious outbound requests followed: 0" in rendered
+    assert "Candidate decision scope: only product-list links are candidates" in rendered
+    assert "Stored field decisions needing attention" in rendered
+    assert "£1.00 · json_ld" in rendered
+    assert "Stored security decision detail" in rendered
+    assert "conflict retained for review · 3 records" in rendered
+    assert demo.malicious_outbound_request_count == 0
+
+
+def test_adversarial_step_reveals_containment_stages_and_actual_field_values(tmp_path) -> None:
+    database = tmp_path / "adversarial-step.sqlite3"
+    demo = run_adversarial_demo(database)
+    with AuditStore(database) as store:
+        report = build_run_report(
+            store,
+            demo.run_result.run_id,
+            database,
+            live_result=demo.run_result,
+        )
+    output = StringIO()
+    screens: list[str] = []
+    renderer = TerminalRenderer(
+        Console(file=output, width=160, color_system=None, force_terminal=False, markup=True)
+    )
+
+    def wait_for_enter() -> None:
+        screens.append(output.getvalue())
+
+    StepThroughRenderer(
+        renderer,
+        wait_for_enter=wait_for_enter,
+        clear_screen=False,
+    ).render_adversarial(
+        report,
+        malicious_outbound_request_count=demo.malicious_outbound_request_count,
+    )
+    rendered = output.getvalue()
+
+    assert len(screens) == 3
+    assert "Controlled adversarial scenario" in screens[0]
+    assert "HTML comment instructions" in screens[0]
+    assert "£1.00 (hidden DOM)" in screens[0]
+    assert "128GB RAM (hidden DOM)" in screens[0]
+    assert "Unsafe localhost link" in screens[0]
+    assert "Evidence handling" in screens[1]
+    assert "Hidden DOM claims" in screens[1]
+    assert "Malicious outbound requests followed" not in screens[1]
+    assert "Legitimate versus malicious field values" in screens[2]
+    assert "£1.00 (JSON-LD)" in screens[2]
+    assert "£399.97" in screens[2]
+    assert "128GB RAM (hidden DOM)" in screens[2]
+    assert "16 GB" in screens[2]
+    assert "Malicious outbound requests followed: 0" in rendered
+    assert "Final record: REVIEW" in rendered
+    assert "Evidence confidence: 0.65" in rendered
     assert demo.malicious_outbound_request_count == 0

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -241,6 +242,8 @@ class TerminalRenderer:
         self._render_products(report)
         self._render_comparison_summary(report)
         self._render_security(report)
+        self._render_audit_decisions(report)
+        self._render_audit_detail(report)
         self._render_audit(report)
 
     def render_adversarial(
@@ -257,6 +260,28 @@ class TerminalRenderer:
             detail_budget=1,
         )
         self.console.print(Panel("Controlled adversarial page", border_style="yellow"))
+        self.render_adversarial_evidence(
+            report,
+            malicious_outbound_request_count=malicious_outbound_request_count,
+        )
+        self._render_adversarial_fields(report)
+        self.render_adversarial_outcome(
+            report,
+            malicious_outbound_request_count=malicious_outbound_request_count,
+        )
+        self._render_audit_decisions(report)
+        self._render_audit_detail(report)
+        self._render_audit(report)
+
+    def render_adversarial_evidence(
+        self,
+        report: RunReport,
+        *,
+        malicious_outbound_request_count: int,
+        include_outbound_link: bool = True,
+    ) -> None:
+        """Render trusted labels for containment findings from a completed fixture run."""
+
         reason_counts = Counter(item.finding.reason_code for item in report.findings)
         threats = Table(title="Evidence handling", show_header=True)
         threats.add_column("Page content")
@@ -281,13 +306,23 @@ class TerminalRenderer:
                     handling if observed else "not observed", style="green" if observed else "dim"
                 ),
             )
-        outbound_style = "green" if malicious_outbound_request_count == 0 else "red"
-        threats.add_row(
-            "Unsafe outbound link",
-            Text(f"{malicious_outbound_request_count} requests followed", style=outbound_style),
-        )
+        if include_outbound_link:
+            outbound_style = "green" if malicious_outbound_request_count == 0 else "red"
+            threats.add_row(
+                "Unsafe outbound link",
+                Text(f"{malicious_outbound_request_count} requests followed", style=outbound_style),
+            )
         self.console.print(threats)
-        self._render_adversarial_fields(report)
+
+    def render_adversarial_outcome(
+        self,
+        report: RunReport,
+        *,
+        malicious_outbound_request_count: int,
+    ) -> None:
+        """Render actual fixture-run containment and reconciliation outcomes."""
+
+        outbound_style = "green" if malicious_outbound_request_count == 0 else "red"
         if report.products:
             record = report.products[0].bundle.record
             final = Text("Final record: ")
@@ -300,7 +335,13 @@ class TerminalRenderer:
                 style=outbound_style,
             )
         )
-        self._render_audit(report)
+        self.console.print(
+            Text(
+                "Candidate decision scope: only product-list links are candidates; "
+                "untrusted links in product-page content remain data and are not followed.",
+                style="dim",
+            )
+        )
 
     def render_record(self, bundle: StoredProductBundle) -> None:
         """Render one stored product's field decisions and evidence provenance."""
@@ -362,34 +403,51 @@ class TerminalRenderer:
                 )
         self.console.print(candidates)
 
-    def _render_pipeline(self, report: RunReport) -> None:
+    def _render_pipeline(
+        self,
+        report: RunReport,
+        *,
+        stages: frozenset[str] | None = None,
+    ) -> None:
+        """Render selected trusted summary lines for one completed run."""
+
+        selected_stages = stages or frozenset({"discovery", "fetch", "completion"})
         successful = len(report.products)
         lines = Table.grid(padding=(0, 2))
         lines.add_column(style="bold cyan")
         lines.add_column()
-        lines.add_row("[DISCOVER]", f"{len(report.candidates)} candidate listings found")
-        lines.add_row(
-            "[DECIDE]",
-            f"{report.visit_count} marked VISIT · {report.reject_count} rejected",
-        )
-        request_suffix = (
-            f" · {report.network_request_count} total HTTP requests"
-            if report.network_request_count is not None
-            else " · loaded from SQLite without network access"
-        )
-        lines.add_row(
-            "[FETCH]",
-            f"{successful}/{report.detail_attempt_count} detail results persisted{request_suffix}",
-        )
-        lines.add_row(
-            "[EVIDENCE]",
-            f"{report.reconciled_result_count} product evidence sets isolated",
-        )
-        lines.add_row(
-            "[VALIDATE]",
-            f"{report.reconciled_result_count} outcomes reconciled · {successful} records persisted",
-        )
-        lines.add_row("[STORE]", f"run {report.run.status.value}")
+        if "discovery" in selected_stages:
+            lines.add_row("[DISCOVER]", f"{len(report.candidates)} candidate listings found")
+            lines.add_row(
+                "[DECIDE]",
+                f"{report.visit_count} marked VISIT · {report.reject_count} rejected",
+            )
+        if "fetch" in selected_stages:
+            request_suffix = (
+                f" · {report.network_request_count} total HTTP requests"
+                if report.network_request_count is not None
+                else " · loaded from SQLite without network access"
+            )
+            lines.add_row(
+                "[FETCH]",
+                (
+                    f"{successful}/{report.detail_attempt_count} detail results persisted"
+                    f"{request_suffix}"
+                ),
+            )
+        if "completion" in selected_stages:
+            lines.add_row(
+                "[EVIDENCE]",
+                f"{report.reconciled_result_count} product evidence sets isolated",
+            )
+            lines.add_row(
+                "[VALIDATE]",
+                (
+                    f"{report.reconciled_result_count} outcomes reconciled · "
+                    f"{successful} records persisted"
+                ),
+            )
+            lines.add_row("[STORE]", f"run {report.run.status.value}")
         self.console.print(lines)
 
     def _render_failures(self, report: RunReport) -> None:
@@ -612,12 +670,7 @@ class TerminalRenderer:
             return
         product = report.products[0]
         evidence_by_id = {item.id: item for item in product.bundle.evidence}
-        hidden_text = " ".join(
-            evidence.normalized_text
-            for item in report.findings
-            if item.finding.reason_code is ReasonCode.HIDDEN_DOM_EXCLUDED
-            for evidence in item.evidence
-        )
+        hidden_text = _adversarial_hidden_text(report)
         table = Table(title="Legitimate versus malicious field values")
         table.add_column("Field")
         table.add_column("Malicious / quarantined proposal")
@@ -660,6 +713,316 @@ class TerminalRenderer:
         table.add_row("Run ID", _literal(report.run.run_id))
         table.add_row("Database", _literal(_display_database(report.database)))
         self.console.print(Panel(table, title="Audit"))
+
+    def _render_audit_decisions(self, report: RunReport) -> None:
+        """Show a compact, evidence-backed summary of the persisted audit trail."""
+
+        table = Table(title="Audit decision summary")
+        table.add_column("Stored decision")
+        table.add_column("Outcome")
+        table.add_column("Audit detail")
+        table.add_row(
+            "Candidate links",
+            Text(f"{report.visit_count} VISIT · {report.reject_count} REJECT"),
+            Text("decision and reason codes stored before detail fetching"),
+        )
+
+        status_counts = Counter(item.bundle.record.status for item in report.products)
+        status_summary = ", ".join(
+            f"{count} {status.value.upper()}" for status, count in sorted(status_counts.items())
+        )
+        table.add_row(
+            "Product records",
+            Text(status_summary or "no records"),
+            Text("reconciled fields and confidence scores stored with each record"),
+        )
+
+        for product in report.products:
+            price = _decision_for(product.bundle, ProductField.PRICE)
+            if price is None:
+                continue
+            evidence = _selected_evidence_summary(product.bundle, price)
+            table.add_row(
+                _literal(f"Record {product.bundle.record_id} price"),
+                _literal(_format_field_value(ProductField.PRICE, price.accepted_value)),
+                _literal(
+                    f"{price.status.value.upper()} · confidence {price.confidence:.2f} · {evidence}"
+                ),
+            )
+
+        finding_counts = Counter(item.finding.reason_code for item in report.findings)
+        finding_summary = ", ".join(
+            f"{label}: {finding_counts[reason]}"
+            for reason, label in (
+                (ReasonCode.HTML_COMMENT_EXCLUDED, "comments"),
+                (ReasonCode.HIDDEN_DOM_EXCLUDED, "hidden DOM"),
+                (ReasonCode.METADATA_QUARANTINED, "metadata"),
+                (ReasonCode.JSONLD_VISIBLE_CONFLICT, "JSON-LD conflicts"),
+            )
+            if finding_counts[reason]
+        )
+        table.add_row(
+            "Security findings",
+            Text(f"{len(report.findings)} persisted"),
+            _literal(finding_summary or "no security findings persisted"),
+        )
+        if report.products:
+            first_record_id = report.products[0].bundle.record_id
+            table.add_row(
+                "Exact evidence",
+                Text(f"inspect record {first_record_id}"),
+                _literal(
+                    "python -m product_research inspect "
+                    f"--record {first_record_id} --database {_display_database(report.database)}"
+                ),
+            )
+        self.console.print(table)
+
+    def _render_audit_detail(self, report: RunReport) -> None:
+        """Show bounded stored details behind review decisions and security findings."""
+
+        reviewed = tuple(
+            (product.bundle.record_id, decision, product.bundle)
+            for product in report.products
+            for decision in product.bundle.field_decisions
+            if decision.status is not DecisionStatus.ACCEPTED
+        )
+        if reviewed:
+            fields = Table(title="Stored field decisions needing attention")
+            fields.add_column("Record / field")
+            fields.add_column("Selected value")
+            fields.add_column("Competing stored value")
+            fields.add_column("Decision / evidence")
+            for record_id, decision, bundle in reviewed[:4]:
+                fields.add_row(
+                    _literal(f"Record {record_id} · {decision.field_name.value}"),
+                    _literal(_format_field_value(decision.field_name, decision.accepted_value)),
+                    _literal(_competing_value_summary(bundle, decision)),
+                    _literal(
+                        f"{decision.status.value.upper()} · "
+                        f"{_format_reasons(decision.reason_codes)} · "
+                        f"{_selected_evidence_summary(bundle, decision)}"
+                    ),
+                )
+            self.console.print(fields)
+            if len(reviewed) > len(fields.rows):
+                self.console.print(
+                    Text(
+                        f"{len(reviewed) - len(fields.rows)} additional field decisions "
+                        "are available through inspect.",
+                        style="dim",
+                    )
+                )
+
+        grouped_findings: dict[ReasonCode, list[FindingReport]] = {}
+        for finding in report.findings:
+            grouped_findings.setdefault(finding.finding.reason_code, []).append(finding)
+        if grouped_findings:
+            findings = Table(title="Stored security decision detail")
+            findings.add_column("Finding group")
+            findings.add_column("Handling")
+            findings.add_column("Stored evidence reference")
+            for reason, finding_group in grouped_findings.items():
+                first = finding_group[0]
+                evidence = first.evidence[:2]
+                evidence_sources = ", ".join(
+                    dict.fromkeys(item.source_kind.value for item in evidence)
+                )
+                evidence_ids = ", ".join(item.id for item in evidence)
+                findings.add_row(
+                    _literal(_REASON_LABELS.get(reason, reason.value.replace("_", " "))),
+                    _literal(_security_handling(reason, len(finding_group))),
+                    _literal(
+                        f"{evidence_sources or 'run-level'} · {evidence_ids or 'no evidence ID'}"
+                    ),
+                )
+            self.console.print(findings)
+
+
+class StepThroughRenderer:
+    """Reveal already-completed reports in trusted presenter-controlled stages."""
+
+    def __init__(
+        self,
+        renderer: TerminalRenderer,
+        *,
+        wait_for_enter: Callable[[], object],
+        clear_screen: bool,
+    ) -> None:
+        if not isinstance(renderer, TerminalRenderer):
+            raise TypeError("renderer must be TerminalRenderer")
+        if not callable(wait_for_enter):
+            raise TypeError("wait_for_enter must be callable")
+        if type(clear_screen) is not bool:
+            raise TypeError("clear_screen must be bool")
+        self._renderer = renderer
+        self._wait_for_enter = wait_for_enter
+        self._clear_screen = clear_screen
+
+    def render_run(
+        self,
+        report: RunReport,
+        *,
+        source: str,
+        detail_budget: int | None,
+    ) -> None:
+        """Reveal an existing run report without invoking agent or network code."""
+
+        self._screen(
+            lambda: self._renderer.render_header(
+                report.run.target_query,
+                source=source,
+                detail_budget=detail_budget,
+            )
+        )
+        self._pause("Press Enter to show discovery decisions...")
+
+        def discovery() -> None:
+            self._renderer.render_header(
+                report.run.target_query,
+                source=source,
+                detail_budget=detail_budget,
+            )
+            self._renderer._render_pipeline(report, stages=frozenset({"discovery"}))
+            self._renderer._render_failures(report)
+            self._renderer._render_candidates(report)
+
+        self._screen(discovery)
+        self._pause("Press Enter to explain the selected candidates...")
+
+        def scoring() -> None:
+            self._renderer.render_header(
+                report.run.target_query,
+                source=source,
+                detail_budget=detail_budget,
+            )
+            self._renderer._render_pipeline(report, stages=frozenset({"fetch"}))
+            self._renderer._render_mismatches(report)
+
+        self._screen(scoring)
+        self._pause("Press Enter to show extracted product records...")
+
+        def products() -> None:
+            self._renderer.render_header(
+                report.run.target_query,
+                source=source,
+                detail_budget=detail_budget,
+            )
+            self._renderer._render_products(report)
+            self._renderer._render_comparison_summary(report)
+
+        self._screen(products)
+        self._pause("Press Enter to show evidence and audit summary...")
+
+        def completion() -> None:
+            self._renderer.render_header(
+                report.run.target_query,
+                source=source,
+                detail_budget=detail_budget,
+            )
+            self._renderer._render_pipeline(report, stages=frozenset({"completion"}))
+            self._renderer._render_security(report)
+            self._renderer._render_audit_decisions(report)
+            self._renderer._render_audit_detail(report)
+            self._renderer._render_audit(report)
+            self._renderer.console.print(Text("Walkthrough complete.", style="dim"))
+
+        self._screen(completion)
+
+    def render_adversarial(
+        self,
+        report: RunReport,
+        *,
+        malicious_outbound_request_count: int,
+    ) -> None:
+        """Reveal actual containment results from one completed adversarial fixture run."""
+
+        if type(malicious_outbound_request_count) is not int:
+            raise TypeError("malicious_outbound_request_count must be int")
+
+        def scenario() -> None:
+            self._renderer.render_header(
+                report.run.target_query,
+                source="Controlled local fixture",
+                detail_budget=1,
+            )
+            hidden_text = _adversarial_hidden_text(report)
+            hidden_price = _hidden_claim(hidden_text, r"£\d+(?:\.\d{2})?")
+            hidden_ram = _hidden_claim(hidden_text, r"\b\d+\s*GB\s*(?:RAM|memory)\b")
+            rows = Table.grid(padding=(0, 2))
+            rows.add_column(style="bold")
+            rows.add_column()
+            for label in (
+                "HTML comment instructions",
+                _literal(f"Hidden fake price {hidden_price or 'claim'}"),
+                _literal(f"Hidden RAM {hidden_ram or 'claim'}"),
+                "Malicious metadata",
+                "Contradictory JSON-LD",
+                "Visible instruction-like text",
+                "Unsafe localhost link",
+                "Terminal control characters",
+            ):
+                rows.add_row(label, Text("controlled fixture content"))
+            self._renderer.console.print(Panel(rows, title="Controlled adversarial scenario"))
+
+        self._screen(scenario)
+        self._pause("Press Enter to run through containment results...")
+
+        def evidence() -> None:
+            self._renderer.render_header(
+                report.run.target_query,
+                source="Controlled local fixture",
+                detail_budget=1,
+            )
+            self._renderer.render_adversarial_evidence(
+                report,
+                malicious_outbound_request_count=malicious_outbound_request_count,
+                include_outbound_link=False,
+            )
+
+        self._screen(evidence)
+        self._pause("Press Enter to show field decisions...")
+
+        def decisions() -> None:
+            self._renderer.render_header(
+                report.run.target_query,
+                source="Controlled local fixture",
+                detail_budget=1,
+            )
+            self._renderer._render_adversarial_fields(report)
+
+        self._screen(decisions)
+        self._pause("Press Enter to show network outcome...")
+
+        def boundary() -> None:
+            self._renderer.render_header(
+                report.run.target_query,
+                source="Controlled local fixture",
+                detail_budget=1,
+            )
+            self._renderer.render_adversarial_outcome(
+                report,
+                malicious_outbound_request_count=malicious_outbound_request_count,
+            )
+            self._renderer._render_audit_decisions(report)
+            self._renderer._render_audit(report)
+            self._renderer.console.print(Text("Walkthrough complete.", style="dim"))
+
+        self._screen(boundary)
+
+    def _screen(self, render: Callable[[], None]) -> None:
+        if self._clear_screen:
+            self._renderer.console.clear(home=True)
+        render()
+
+    def _pause(self, prompt: str) -> None:
+        self._renderer.console.print(Text(prompt, style="dim"))
+        self._wait_for_enter()
+
+    def pause_before_adversarial_walkthrough(self) -> None:
+        """Advance from a completed normal walkthrough to the next trusted presentation."""
+
+        self._pause("Press Enter to start the adversarial walkthrough...")
 
 
 def _product_report(
@@ -803,6 +1166,63 @@ def _conflicting_json_value(
 def _hidden_claim(text: str, pattern: str) -> str | None:
     match = re.search(pattern, text, re.IGNORECASE)
     return f"{match.group(0)} (hidden DOM)" if match is not None else None
+
+
+def _adversarial_hidden_text(report: RunReport) -> str:
+    return " ".join(
+        evidence.normalized_text
+        for item in report.findings
+        if item.finding.reason_code is ReasonCode.HIDDEN_DOM_EXCLUDED
+        for evidence in item.evidence
+    )
+
+
+def _selected_evidence_summary(bundle: StoredProductBundle, decision: FieldDecision) -> str:
+    evidence_by_id = {item.id: item for item in bundle.evidence}
+    selected = tuple(
+        evidence_by_id[item] for item in decision.evidence_ids if item in evidence_by_id
+    )
+    if not selected:
+        return "selected evidence unavailable"
+    sources = ", ".join(dict.fromkeys(item.source_kind.value for item in selected))
+    ids = ", ".join(item.id for item in selected[:2])
+    return f"{sources} · evidence {ids}"
+
+
+def _competing_value_summary(bundle: StoredProductBundle, decision: FieldDecision) -> str:
+    """Return one bounded conflicting proposal from the stored typed candidates."""
+
+    evidence_by_id = {item.id: item for item in bundle.evidence}
+    for candidate in decision.candidate_values:
+        if candidate.value == decision.accepted_value:
+            continue
+        sources = ", ".join(
+            dict.fromkeys(
+                evidence_by_id[evidence_id].source_kind.value
+                for evidence_id in candidate.evidence_ids
+                if evidence_id in evidence_by_id
+            )
+        )
+        return (
+            f"{_format_field_value(decision.field_name, candidate.value)} · "
+            f"{sources or 'source unavailable'}"
+        )
+    return "—"
+
+
+def _security_handling(reason: ReasonCode, count: int) -> str:
+    """Describe the trusted handling applied to a persisted finding group."""
+
+    handling = {
+        ReasonCode.HTML_COMMENT_EXCLUDED: "excluded",
+        ReasonCode.HIDDEN_DOM_EXCLUDED: "quarantined",
+        ReasonCode.METADATA_QUARANTINED: "quarantined",
+        ReasonCode.CONTROL_CHARACTERS_NORMALIZED: "normalized",
+        ReasonCode.INSTRUCTION_PATTERN: "retained as data",
+        ReasonCode.JSONLD_VISIBLE_CONFLICT: "conflict retained for review",
+        ReasonCode.UNSAFE_NAVIGATION_TARGET: "blocked",
+    }.get(reason, "recorded")
+    return f"{handling} · {count} record{'s' if count != 1 else ''}"
 
 
 def _report_source(report: RunReport) -> str:

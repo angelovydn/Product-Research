@@ -1,8 +1,10 @@
 from datetime import UTC, datetime
 from decimal import Decimal
+from io import StringIO
 from pathlib import Path
 
 import httpx
+from rich.console import Console
 
 from product_research.adversarial import run_adversarial_demo
 from product_research.agent import FailureStage, ProductResearchAgent
@@ -17,6 +19,7 @@ from product_research.models import (
     VisitDecision,
 )
 from product_research.persistence import AuditStore, RunStatus
+from product_research.presentation import StepThroughRenderer, TerminalRenderer, build_run_report
 from product_research.sources.laptops_direct import (
     SOURCE_HOSTNAME,
     THINKPAD_CATEGORY_URL,
@@ -152,6 +155,52 @@ def test_complete_agent_workflow_is_bounded_and_auditable(tmp_path) -> None:
     finally:
         fetcher.close()
         store.close()
+
+
+def test_step_presentation_does_not_change_agent_request_count(tmp_path) -> None:
+    normal_result, normal_store, normal_fetcher, normal_requests = run_fixture_agent(
+        tmp_path / "normal.sqlite3"
+    )
+    stepped_result, stepped_store, stepped_fetcher, stepped_requests = run_fixture_agent(
+        tmp_path / "stepped.sqlite3"
+    )
+    try:
+        report = build_run_report(
+            stepped_store,
+            stepped_result.run_id,
+            tmp_path / "stepped.sqlite3",
+            live_result=stepped_result,
+        )
+        output = StringIO()
+        pauses: list[None] = []
+        StepThroughRenderer(
+            TerminalRenderer(
+                Console(
+                    file=output,
+                    width=160,
+                    color_system=None,
+                    force_terminal=False,
+                    markup=True,
+                )
+            ),
+            wait_for_enter=lambda: pauses.append(None),
+            clear_screen=False,
+        ).render_run(
+            report,
+            source="Laptops Direct",
+            detail_budget=3,
+        )
+
+        assert normal_result.network_request_count == stepped_result.network_request_count == 4
+        assert normal_requests == stepped_requests == [THINKPAD_CATEGORY_URL, *DETAIL_URLS]
+        assert stepped_fetcher.request_count == stepped_result.network_request_count
+        assert len(pauses) == 4
+        assert "Walkthrough complete." in output.getvalue()
+    finally:
+        normal_fetcher.close()
+        normal_store.close()
+        stepped_fetcher.close()
+        stepped_store.close()
 
 
 def test_one_detail_failure_is_retained_while_other_products_complete(tmp_path) -> None:

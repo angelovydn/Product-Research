@@ -1,3 +1,5 @@
+import re
+
 from typer.testing import CliRunner
 
 from product_research import cli
@@ -8,13 +10,25 @@ from product_research.persistence import AuditStore, RunStatus
 from product_research.presentation import build_run_report
 
 runner = CliRunner()
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def plain_terminal_text(text: str) -> str:
+    """Remove presentational styling before asserting CLI help semantics."""
+
+    return _ANSI_ESCAPE.sub("", text)
+
+
+def test_plain_terminal_text_keeps_ansi_styled_option_names_assertable() -> None:
+    assert plain_terminal_text("\x1b[1;36m--\x1b[0mbrand") == "--brand"
 
 
 def test_help_is_available() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    assert "Discover and validate comparable product listings" in result.stdout
-    assert "demo" in result.stdout
+    help_text = plain_terminal_text(result.stdout)
+    assert "Discover and validate comparable product listings" in help_text
+    assert "demo" in help_text
 
 
 def test_version_command() -> None:
@@ -27,11 +41,12 @@ def test_run_help_exposes_structured_query_options() -> None:
     result = runner.invoke(app, ["run", "--help"])
 
     assert result.exit_code == 0
+    help_text = plain_terminal_text(result.stdout)
     for option in ("--brand", "--family", "--model", "--generation", "--ram", "--storage"):
-        assert option in result.stdout
-    assert "--step" in result.stdout
-    assert "Reveal the terminal report" in result.stdout
-    assert "presentations" in result.stdout
+        assert option in help_text
+    assert "--step" in help_text
+    assert "Reveal the terminal report" in help_text
+    assert "presentations" in help_text
 
 
 def test_results_and_inspect_help_are_available() -> None:
@@ -39,8 +54,10 @@ def test_results_and_inspect_help_are_available() -> None:
     inspect = runner.invoke(app, ["inspect", "--help"])
 
     assert results.exit_code == inspect.exit_code == 0
-    assert "--latest" in results.stdout and "--run" in results.stdout
-    assert "--record" in inspect.stdout
+    results_text = plain_terminal_text(results.stdout)
+    inspect_text = plain_terminal_text(inspect.stdout)
+    assert "--latest" in results_text and "--run" in results_text
+    assert "--record" in inspect_text
 
 
 def test_adversarial_demo_runs_the_real_pipeline_without_following_links(tmp_path) -> None:
